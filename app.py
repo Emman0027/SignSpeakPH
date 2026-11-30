@@ -270,6 +270,8 @@ def predict_batch():
 
     # Check if the predicted sign is prohibited
     predicted_sign = ACTIONS[idx]
+    if predicted_sign == "walang_anuman":
+        return jsonify({"text": "", "confidence": confidence})
     if predicted_sign in PROHIBITED_SIGNS:
         return jsonify(
             {
