@@ -331,6 +331,24 @@ main { max-width: 900px; margin: 24px auto; padding: 0 16px 40px; display: flex;
   padding: 12px 20px;
   font-size: 14px;
 }
+.recognition-sign-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 12px 0 8px;
+}
+.recognition-sign-actions button {
+  min-height: 40px;
+  padding: 9px 16px;
+}
+#disableAllSignsBtn {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+#disableAllSignsBtn:hover {
+  background: rgba(185, 28, 28, 0.08);
+}
 
 
 .candidate-test-panel {
@@ -350,7 +368,34 @@ main { max-width: 900px; margin: 24px auto; padding: 0 16px 40px; display: flex;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 10px;
+  gap: 16px;
+  width: 100%;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+}
+.candidate-signin-copy {
+  display: block;
+  width: 100%;
+  min-width: 0;
+}
+.candidate-signin-copy p {
+  display: block;
+  position: static;
+  margin: 0;
+  width: 100%;
+  line-height: 1.6;
+}
+.candidate-test-notice .candidate-signin-button {
+  position: static;
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-self: flex-start;
+  margin: 0;
+  min-height: 44px;
+  padding: 12px 18px;
+  white-space: normal;
 }
 .candidate-test-notice p,
 .candidate-test-status,
