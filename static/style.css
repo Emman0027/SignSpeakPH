@@ -771,3 +771,28 @@ button:focus-visible, input:focus-visible, [contenteditable]:focus-visible {
 .admin-login-form { display:flex; flex-direction:column; gap:12px; max-width:420px; }
 .admin-login-form input { width:100%; padding:12px; border:1px solid var(--border); border-radius:8px; background:var(--bg); color:var(--text); font:inherit; }
 .admin-empty { color:var(--muted); padding:24px 0; text-align:center; }
+
+
+/* Explicit save control for enabled/disabled recognition signs */
+.recognition-sign-save-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 8px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+.recognition-sign-save-row .candidate-test-status {
+  flex: 1 1 220px;
+  min-height: 20px;
+}
+#saveRecognitionSignsBtn {
+  min-height: 44px;
+  padding: 11px 20px;
+}
+#saveRecognitionSignsBtn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
