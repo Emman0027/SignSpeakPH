@@ -269,9 +269,9 @@ def recognition_settings():
             400,
         )
 
+    # An empty enabled-sign set is valid: live recognition will return
+    # "No enabled signs" until the user enables at least one class again.
     updated = set(requested)
-    if len(updated) >= len(ACTIONS):
-        return jsonify({"error": "At least one sign must remain enabled"}), 400
 
     try:
         os.makedirs(os.path.dirname(RECOGNITION_SETTINGS_PATH), exist_ok=True)
