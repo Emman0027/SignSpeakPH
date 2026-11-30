@@ -32,6 +32,7 @@ import re
 import secrets
 import subprocess
 import sys
+import threading
 import time
 import unicodedata
 import uuid
@@ -114,6 +115,25 @@ with open(LABELS_PATH, "r") as f:
 
 with open(CONFIG_PATH, "r") as f:
     CONFIG = json.load(f)
+
+# User-selectable live-recognition exclusions. This never changes model files.
+RECOGNITION_SETTINGS_PATH = os.path.join(BASE_DIR, "data", "recognition_settings.json")
+_recognition_settings_lock = threading.Lock()
+
+
+def _load_disabled_signs():
+    try:
+        with open(RECOGNITION_SETTINGS_PATH, "r", encoding="utf-8") as handle:
+            saved = json.load(handle)
+        disabled = saved.get("disabled_signs", [])
+        if not isinstance(disabled, list):
+            return set()
+        return {sign for sign in disabled if sign in ACTIONS}
+    except (OSError, json.JSONDecodeError, AttributeError):
+        return set()
+
+
+DISABLED_SIGNS = _load_disabled_signs()
 
 app = Flask(__name__)
 # Admin sessions are signed with a per-installation secret. Set a persistent
@@ -228,6 +248,42 @@ def get_signs():
     return jsonify(SIGN_INFO), 200
 
 
+@app.route("/recognition-settings", methods=["GET", "POST"])
+@limiter.exempt
+def recognition_settings():
+    """Read or persist signs excluded from live prediction selection."""
+    global DISABLED_SIGNS
+
+    if request.method == "GET":
+        with _recognition_settings_lock:
+            disabled = sorted(DISABLED_SIGNS)
+        return jsonify({"signs": ACTIONS, "disabled_signs": disabled}), 200
+
+    payload = request.get_json(silent=True) or {}
+    requested = payload.get("disabled_signs")
+    if not isinstance(requested, list) or any(
+        not isinstance(sign, str) or sign not in ACTIONS for sign in requested
+    ):
+        return jsonify({"error": "disabled_signs must contain supported sign labels"}), 400
+
+    updated = set(requested)
+    if len(updated) >= len(ACTIONS):
+        return jsonify({"error": "At least one sign must remain enabled"}), 400
+
+    try:
+        os.makedirs(os.path.dirname(RECOGNITION_SETTINGS_PATH), exist_ok=True)
+        with _recognition_settings_lock:
+            temporary_path = RECOGNITION_SETTINGS_PATH + ".tmp"
+            with open(temporary_path, "w", encoding="utf-8") as handle:
+                json.dump({"disabled_signs": sorted(updated)}, handle, indent=2)
+            os.replace(temporary_path, RECOGNITION_SETTINGS_PATH)
+            DISABLED_SIGNS = updated
+        return jsonify({"status": "success", "disabled_signs": sorted(updated)}), 200
+    except OSError:
+        logger.exception("Could not save recognition settings")
+        return jsonify({"error": "Could not save recognition settings"}), 500
+
+
 @app.route("/predict_batch", methods=["POST"])
 def predict_batch():
     """
@@ -265,7 +321,20 @@ def predict_batch():
     res = interpreter.get_tensor(output_details[0]["index"])[0]
     t2 = time.time()
 
-    idx = int(np.argmax(res))
+    # Exclude disabled classes before selecting the highest-scoring prediction.
+    # The original model output remains untouched; this is a runtime-only filter.
+    with _recognition_settings_lock:
+        disabled_signs = DISABLED_SIGNS.copy()
+
+    selectable_scores = np.asarray(res, dtype=np.float32).copy()
+    for class_index, sign in enumerate(ACTIONS):
+        if sign in disabled_signs:
+            selectable_scores[class_index] = -np.inf
+
+    if not np.isfinite(selectable_scores).any():
+        return jsonify({"text": "", "confidence": 0.0, "message": "No enabled signs"}), 200
+
+    idx = int(np.argmax(selectable_scores))
     confidence = float(res[idx])
 
     # Check if the predicted sign is prohibited
