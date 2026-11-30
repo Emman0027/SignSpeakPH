@@ -129,7 +129,10 @@
           <div id="recognitionSignList" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;max-height:260px;overflow-y:auto;padding:4px;" aria-live="polite">
             Loading signs...
           </div>
-          <p id="recognitionSignStatus" class="candidate-test-status" role="status" aria-live="polite"></p>
+          <div class="recognition-sign-save-row">
+            <p id="recognitionSignStatus" class="candidate-test-status" role="status" aria-live="polite">Changes are not saved yet.</p>
+            <button id="saveRecognitionSignsBtn" class="correction-btn" type="button" disabled>Save changes</button>
+          </div>
         </section>
 
         <div class="settings-admin-entry">
@@ -686,8 +689,26 @@
     const recognitionSignStatus = document.getElementById('recognitionSignStatus');
     const enableAllSignsBtn = document.getElementById('enableAllSignsBtn');
     const disableAllSignsBtn = document.getElementById('disableAllSignsBtn');
+    const saveRecognitionSignsBtn = document.getElementById('saveRecognitionSignsBtn');
     let recognitionSigns = [];
     let disabledSigns = new Set();
+    let savedDisabledSigns = new Set();
+
+    function recognitionSettingsChanged() {
+      return recognitionSigns.some(sign => disabledSigns.has(sign) !== savedDisabledSigns.has(sign));
+    }
+
+    function updateRecognitionSaveState(message) {
+      const changed = recognitionSettingsChanged();
+      saveRecognitionSignsBtn.disabled = !changed;
+      if (message) {
+        recognitionSignStatus.textContent = message;
+      } else if (changed) {
+        recognitionSignStatus.textContent = 'Unsaved changes. Click Save changes to apply them.';
+      } else {
+        recognitionSignStatus.textContent = 'All sign settings are saved.';
+      }
+    }
 
     function renderRecognitionSigns() {
       recognitionSignList.replaceChildren();
@@ -703,39 +724,45 @@
         checkbox.type = 'checkbox';
         checkbox.checked = !disabledSigns.has(sign);
         checkbox.setAttribute('aria-label', `Enable ${sign}`);
-        checkbox.addEventListener('change', async () => {
-          const previous = new Set(disabledSigns);
+        checkbox.addEventListener('change', () => {
           if (checkbox.checked) {
             disabledSigns.delete(sign);
           } else {
             disabledSigns.add(sign);
           }
-          checkbox.disabled = true;
-          await saveRecognitionSettings(previous);
-          checkbox.disabled = false;
+          updateRecognitionSaveState();
         });
 
         label.append(name, checkbox);
         recognitionSignList.appendChild(label);
       });
+      updateRecognitionSaveState();
     }
 
     async function loadRecognitionSettings() {
       recognitionSignStatus.textContent = 'Loading sign settings...';
+      saveRecognitionSignsBtn.disabled = true;
       try {
         const response = await fetch('/recognition-settings');
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || 'Could not load sign settings');
         recognitionSigns = data.signs || [];
         disabledSigns = new Set(data.disabled_signs || []);
+        savedDisabledSigns = new Set(disabledSigns);
         renderRecognitionSigns();
-        recognitionSignStatus.textContent = `${recognitionSigns.length - disabledSigns.size} of ${recognitionSigns.length} signs enabled.`;
+        recognitionSignStatus.textContent = `Saved settings loaded: ${recognitionSigns.length - disabledSigns.size} of ${recognitionSigns.length} signs enabled.`;
       } catch (error) {
         recognitionSignStatus.textContent = error.message;
       }
     }
 
-    async function saveRecognitionSettings(previousDisabledSigns) {
+    async function saveRecognitionSettings() {
+      if (!recognitionSettingsChanged()) {
+        updateRecognitionSaveState('No changes to save.');
+        return;
+      }
+
+      saveRecognitionSignsBtn.disabled = true;
       recognitionSignStatus.textContent = 'Saving sign settings...';
       try {
         const response = await fetch('/recognition-settings', {
@@ -746,28 +773,26 @@
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || 'Could not save sign settings');
         disabledSigns = new Set(data.disabled_signs || []);
+        savedDisabledSigns = new Set(disabledSigns);
         renderRecognitionSigns();
-        recognitionSignStatus.textContent = `Saved. ${recognitionSigns.length - disabledSigns.size} of ${recognitionSigns.length} signs enabled.`;
+        recognitionSignStatus.textContent = `Saved successfully. ${recognitionSigns.length - disabledSigns.size} of ${recognitionSigns.length} signs enabled.`;
       } catch (error) {
-        disabledSigns = previousDisabledSigns;
         renderRecognitionSigns();
-        recognitionSignStatus.textContent = error.message;
+        updateRecognitionSaveState(`Save failed: ${error.message}. Your changes are still pending; try again.`);
       }
     }
 
-    enableAllSignsBtn.addEventListener('click', async () => {
-      const previous = new Set(disabledSigns);
+    enableAllSignsBtn.addEventListener('click', () => {
       disabledSigns.clear();
       renderRecognitionSigns();
-      await saveRecognitionSettings(previous);
     });
 
-    disableAllSignsBtn.addEventListener('click', async () => {
-      const previous = new Set(disabledSigns);
+    disableAllSignsBtn.addEventListener('click', () => {
       disabledSigns = new Set(recognitionSigns);
       renderRecognitionSigns();
-      await saveRecognitionSettings(previous);
     });
+
+    saveRecognitionSignsBtn.addEventListener('click', saveRecognitionSettings);
 
     document.getElementById('openSettingsBtn').addEventListener('click', () => {
       settingsModal.style.display = 'flex';
