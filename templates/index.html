@@ -118,6 +118,19 @@
         </label>
         <input type="range" id="thresholdSlider" min="0" max="100" value="70" aria-label="Confidence threshold percentage">
         <p class="settings-hint">Lower this to accept less-certain guesses; raise it to require higher confidence before a sign is recognized.</p>
+
+        <section class="candidate-test-panel" aria-labelledby="recognitionSignsHeading">
+          <h3 id="recognitionSignsHeading">Enabled Signs</h3>
+          <p class="settings-hint">Turn off a sign to exclude it from live prediction selection. This does not delete training data or modify the model.</p>
+          <div style="display:flex;justify-content:flex-end;margin:10px 0;">
+            <button id="enableAllSignsBtn" class="clear-btn" type="button">Enable all signs</button>
+          </div>
+          <div id="recognitionSignList" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;max-height:260px;overflow-y:auto;padding:4px;" aria-live="polite">
+            Loading signs...
+          </div>
+          <p id="recognitionSignStatus" class="candidate-test-status" role="status" aria-live="polite"></p>
+        </section>
+
         <div class="settings-admin-entry">
           <a href="/admin" class="guide-btn" role="button">Administrator Dashboard</a>
         </div>
@@ -665,8 +678,89 @@
       thresholdValue.innerText = `${thresholdSlider.value}%`;
     });
 
+    // --- Enable/disable individual signs for live prediction ---
+    const recognitionSignList = document.getElementById('recognitionSignList');
+    const recognitionSignStatus = document.getElementById('recognitionSignStatus');
+    const enableAllSignsBtn = document.getElementById('enableAllSignsBtn');
+    let recognitionSigns = [];
+    let disabledSigns = new Set();
+
+    function renderRecognitionSigns() {
+      recognitionSignList.replaceChildren();
+
+      recognitionSigns.forEach(sign => {
+        const label = document.createElement('label');
+        label.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 11px;border:1px solid var(--border-color, #ccc);border-radius:8px;cursor:pointer;';
+
+        const name = document.createElement('span');
+        name.textContent = sign;
+
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.checked = !disabledSigns.has(sign);
+        checkbox.setAttribute('aria-label', `Enable ${sign}`);
+        checkbox.addEventListener('change', async () => {
+          const previous = new Set(disabledSigns);
+          if (checkbox.checked) {
+            disabledSigns.delete(sign);
+          } else {
+            disabledSigns.add(sign);
+          }
+          checkbox.disabled = true;
+          await saveRecognitionSettings(previous);
+          checkbox.disabled = false;
+        });
+
+        label.append(name, checkbox);
+        recognitionSignList.appendChild(label);
+      });
+    }
+
+    async function loadRecognitionSettings() {
+      recognitionSignStatus.textContent = 'Loading sign settings...';
+      try {
+        const response = await fetch('/recognition-settings');
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || 'Could not load sign settings');
+        recognitionSigns = data.signs || [];
+        disabledSigns = new Set(data.disabled_signs || []);
+        renderRecognitionSigns();
+        recognitionSignStatus.textContent = `${recognitionSigns.length - disabledSigns.size} of ${recognitionSigns.length} signs enabled.`;
+      } catch (error) {
+        recognitionSignStatus.textContent = error.message;
+      }
+    }
+
+    async function saveRecognitionSettings(previousDisabledSigns) {
+      recognitionSignStatus.textContent = 'Saving sign settings...';
+      try {
+        const response = await fetch('/recognition-settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ disabled_signs: Array.from(disabledSigns) })
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || 'Could not save sign settings');
+        disabledSigns = new Set(data.disabled_signs || []);
+        renderRecognitionSigns();
+        recognitionSignStatus.textContent = `Saved. ${recognitionSigns.length - disabledSigns.size} of ${recognitionSigns.length} signs enabled.`;
+      } catch (error) {
+        disabledSigns = previousDisabledSigns;
+        renderRecognitionSigns();
+        recognitionSignStatus.textContent = error.message;
+      }
+    }
+
+    enableAllSignsBtn.addEventListener('click', async () => {
+      const previous = new Set(disabledSigns);
+      disabledSigns.clear();
+      renderRecognitionSigns();
+      await saveRecognitionSettings(previous);
+    });
+
     document.getElementById('openSettingsBtn').addEventListener('click', () => {
       settingsModal.style.display = 'flex';
+      loadRecognitionSettings();
     });
     document.getElementById('openSettingsBtn').addEventListener('click', loadCandidateOptions);
     document.getElementById('closeSettingsBtn').addEventListener('click', () => {
