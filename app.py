@@ -264,7 +264,10 @@ def recognition_settings():
     if not isinstance(requested, list) or any(
         not isinstance(sign, str) or sign not in ACTIONS for sign in requested
     ):
-        return jsonify({"error": "disabled_signs must contain supported sign labels"}), 400
+        return (
+            jsonify({"error": "disabled_signs must contain supported sign labels"}),
+            400,
+        )
 
     updated = set(requested)
     if len(updated) >= len(ACTIONS):
@@ -332,7 +335,10 @@ def predict_batch():
             selectable_scores[class_index] = -np.inf
 
     if not np.isfinite(selectable_scores).any():
-        return jsonify({"text": "", "confidence": 0.0, "message": "No enabled signs"}), 200
+        return (
+            jsonify({"text": "", "confidence": 0.0, "message": "No enabled signs"}),
+            200,
+        )
 
     idx = int(np.argmax(selectable_scores))
     confidence = float(res[idx])
