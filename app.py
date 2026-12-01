@@ -83,12 +83,22 @@ FEEDBACK_SUBMISSIONS = Counter(
     "feedback_submissions_total", "Total feedback submissions", ["rating"]
 )
 
-import tensorflow as tf
+
+# TensorFlow is optional on Linux deployments using TFLite Runtime.
+try:
+    import tensorflow as tf
+except ModuleNotFoundError:
+    tf = None
 
 try:
     import tflite_runtime.interpreter as tflite
-except ModuleNotFoundError:
+except ModuleNotFoundError as exc:
+    if tf is None:
+        raise RuntimeError(
+            "Neither tflite-runtime nor TensorFlow is installed."
+        ) from exc
     tflite = tf.lite
+
 
 from src.config.settings import (
     CONFIG_PATH,
@@ -186,6 +196,39 @@ MODEL_REGISTRY = {
         "labels_path": "data/models/production/labels_v1.3.0.json",
         "config_path": "data/models/production/config_v1.3.0.json",
         "status": "historical",
+    },
+    # Hybrid 1: equal voting across the four historical releases only.
+    "hybrid_1": {
+        "name": "Hybrid 1 — Historical Ensemble (Experimental)",
+        "kind": "hybrid_voting",
+        "members": [
+            {
+                "id": "v1.0.0",
+                "model_path": "data/models/production/action_v1.0.0.tflite",
+                "labels_path": "data/models/production/labels_v1.0.0.json",
+            },
+            {
+                "id": "v1.1.0",
+                "model_path": "data/models/production/action_v1.1.0.tflite",
+                "labels_path": "data/models/production/labels_v1.1.0.json",
+            },
+            {
+                "id": "v1.2.0",
+                "model_path": "data/models/production/action_v1.2.0.tflite",
+                "labels_path": "data/models/production/labels_v1.2.0.json",
+            },
+            {
+                "id": "v1.3.0",
+                "model_path": "data/models/production/action_v1.3.0.tflite",
+                "labels_path": "data/models/production/labels_v1.3.0.json",
+            },
+        ],
+        "tie_breaker": "v1.3.0",
+        "status": "experimental",
+        "warning": (
+            "Experimental four-model ensemble. Evaluated on MP_Data, which may "
+            "overlap with historical training data. Test live before relying on it."
+        ),
     },
     # Validated candidate
     "candidate_20261126_022649_b1f6402c": {
@@ -404,6 +447,75 @@ def _load_model_runtime(model_id):
 
         info = MODEL_REGISTRY[model_id]
 
+        if info["kind"] == "hybrid_voting":
+            members = []
+            all_labels = []
+
+            for member_info in info["members"]:
+                member_model_path = _model_file_path(member_info["model_path"])
+                if not os.path.isfile(member_model_path):
+                    raise FileNotFoundError(
+                        f"Hybrid member model not found: {member_model_path}"
+                    )
+
+                member_labels = _read_model_labels(member_info["labels_path"])
+                member_interpreter = tflite.Interpreter(
+                    model_path=member_model_path,
+                    num_threads=2,
+                )
+                member_interpreter.allocate_tensors()
+                member_inputs = member_interpreter.get_input_details()
+                member_outputs = member_interpreter.get_output_details()
+
+                if len(member_inputs) != 1 or len(member_outputs) != 1:
+                    raise ValueError(
+                        f"Hybrid member {member_info['id']} must have one input and one output."
+                    )
+                if tuple(member_inputs[0]["shape"]) != (1, 30, 258):
+                    raise ValueError(
+                        f"Hybrid member {member_info['id']} has an incompatible input shape."
+                    )
+                if int(member_outputs[0]["shape"][-1]) != len(member_labels):
+                    raise ValueError(
+                        f"Hybrid member {member_info['id']} output size does not match its labels."
+                    )
+                if member_inputs[0]["dtype"] != np.float32:
+                    raise ValueError(
+                        f"Hybrid member {member_info['id']} does not accept float32 input."
+                    )
+
+                members.append(
+                    {
+                        "id": member_info["id"],
+                        "interpreter": member_interpreter,
+                        "input_details": member_inputs,
+                        "output_details": member_outputs,
+                        "labels": member_labels,
+                        "lock": threading.Lock(),
+                    }
+                )
+                for label in member_labels:
+                    if label not in all_labels:
+                        all_labels.append(label)
+
+            if len(members) != 4:
+                raise ValueError(
+                    "Hybrid 1 must contain exactly four historical models."
+                )
+
+            runtime = {
+                "kind": "hybrid_voting",
+                "members": members,
+                "labels": all_labels,
+                "threshold": 0.70,
+                "tie_breaker": info.get("tie_breaker", "v1.3.0"),
+            }
+            MODEL_RUNTIME_CACHE[model_id] = runtime
+            logger.info(
+                "Hybrid 1 runtime loaded with %d historical models.", len(members)
+            )
+            return runtime
+
         model_path = _model_file_path(info["model_path"])
 
         if not os.path.isfile(model_path):
@@ -475,11 +587,16 @@ def _load_model_runtime(model_id):
         # ----------------------------------------------------
 
         elif info["kind"] == "keras_config":
+            if tf is None:
+                raise RuntimeError(
+                    "Loading Keras models requires TensorFlow. "
+                    "This deployment currently uses TFLite Runtime."
+                )
+
             keras_model = tf.keras.models.load_model(
                 model_path,
                 compile=False,
             )
-
             input_shape = tuple(keras_model.input_shape)
             output_shape = tuple(keras_model.output_shape)
 
@@ -876,6 +993,68 @@ def predict_batch():
             input_data,
             training=False,
         ).numpy()[0]
+
+    elif runtime["kind"] == "hybrid_voting":
+        vote_counts = {label: 0 for label in runtime["labels"]}
+        member_predictions = {}
+
+        for member in runtime["members"]:
+            with member["lock"]:
+                member_interpreter = member["interpreter"]
+                member_interpreter.set_tensor(
+                    member["input_details"][0]["index"],
+                    input_data,
+                )
+                member_interpreter.invoke()
+                member_scores = member_interpreter.get_tensor(
+                    member["output_details"][0]["index"]
+                )[0]
+
+            member_scores = np.nan_to_num(
+                np.asarray(member_scores, dtype=np.float32),
+                nan=-np.inf,
+                posinf=-np.inf,
+                neginf=-np.inf,
+            )
+            if not np.isfinite(member_scores).any():
+                continue
+
+            member_index = int(np.argmax(member_scores))
+            member_label = member["labels"][member_index]
+            member_predictions[member["id"]] = member_label
+            vote_counts[member_label] = vote_counts.get(member_label, 0) + 1
+
+        if not member_predictions:
+            return (
+                jsonify(
+                    {
+                        "text": "",
+                        "confidence": 0.0,
+                        "message": "Hybrid 1 could not produce a valid prediction.",
+                        "model_id": selected_model,
+                    }
+                ),
+                200,
+            )
+
+        highest_vote_count = max(vote_counts.values())
+        tied_labels = [
+            label for label, count in vote_counts.items() if count == highest_vote_count
+        ]
+
+        if len(tied_labels) > 1:
+            # Match the Hybrid 1 evaluation rule: v1.3.0 breaks voting ties.
+            winning_label = member_predictions.get(runtime["tie_breaker"])
+            if winning_label is None:
+                winning_label = tied_labels[0]
+        else:
+            winning_label = tied_labels[0]
+
+        # The common post-processing below expects a score vector aligned to labels.
+        # A vote share of 0.70 requires at least 3 of the 4 models to agree.
+        res = np.zeros(len(runtime["labels"]), dtype=np.float32)
+        winning_index = runtime["labels"].index(winning_label)
+        res[winning_index] = vote_counts[winning_label] / len(runtime["members"])
 
     else:
         return jsonify({"error": "Unsupported model runtime."}), 500
@@ -1473,9 +1652,15 @@ def admin_model_selection():
             available = True
 
             if model_id != "production":
-                model_path = _model_file_path(info["model_path"])
-
-                available = os.path.isfile(model_path)
+                if info["kind"] == "hybrid_voting":
+                    available = all(
+                        os.path.isfile(_model_file_path(member["model_path"]))
+                        and os.path.isfile(_model_file_path(member["labels_path"]))
+                        for member in info["members"]
+                    )
+                else:
+                    model_path = _model_file_path(info["model_path"])
+                    available = os.path.isfile(model_path)
 
                 if info["kind"] == "tflite_manifest":
                     manifest_path = _model_file_path(info["manifest_path"])

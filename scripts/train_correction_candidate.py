@@ -1,8 +1,9 @@
-"""Train and evaluate an isolated SignSpeakPH correction candidate.
+﻿"""Train and evaluate an isolated SignSpeakPH correction candidate.
 
 This script never modifies the production Keras or TFLite model.
 """
 
+import argparse
 import errno
 import json
 import os
@@ -18,12 +19,12 @@ MODEL_DIR = ROOT / "data" / "models" / "production"
 DATASET_DIR = MODEL_DIR / "MP_Data"
 CORRECTIONS_DIR = ROOT / "data" / "corrections" / "approved"
 CANDIDATES_DIR = ROOT / "data" / "models" / "candidates"
-LABELS_PATH = MODEL_DIR / "labels_v1.1.0.json"
+
 PRODUCTION_KERAS = MODEL_DIR / "action.keras"
 VERSION_PATH = MODEL_DIR / "VERSION"
 LOCK_PATH = ROOT / "data" / "corrections" / "training.lock"
 MIN_CORRECTIONS = int(os.environ.get("SIGNSPEAKPH_TRAINING_THRESHOLD", "5"))
-REPLAY_PER_CLASS = 12
+VALIDATION_RATIO = 0.20
 CORRECTION_REPEATS = 4
 EPOCHS = 5
 BATCH_SIZE = 8
@@ -68,19 +69,20 @@ def load_sequence(sequence_dir):
     return sequence
 
 
-def load_replay_dataset(labels):
+def load_replay_dataset(labels, excluded_training_labels=None):
     rng = np.random.default_rng(20261125)
-    replay_x, replay_y, validation_x, validation_y = [], [], [], []
+
+    replay_x, replay_y = [], []
+    validation_x, validation_y = [], []
     counts = {}
 
     for label_index, label in enumerate(labels):
         class_dir = DATASET_DIR / label
+
         if not class_dir.is_dir():
             raise FileNotFoundError(f"Missing production class folder: {class_dir}")
 
         def folder_sort_key(path):
-            # Keep numeric sequence folders ordered naturally without comparing
-            # integers and strings in the same sort operation.
             return (
                 (0, int(path.name))
                 if path.name.isdigit()
@@ -91,27 +93,46 @@ def load_replay_dataset(labels):
             [path for path in class_dir.iterdir() if path.is_dir()],
             key=folder_sort_key,
         )
+
+        # Completely skip selected classes during replay-only training
+        # and validation. Preserve RNG state for deterministic splits.
+        if label in (excluded_training_labels or set()):
+            rng.permutation(len(sequence_dirs))
+            print(
+                f"{label}: SKIPPED entirely "
+                f"(total={len(sequence_dirs)}, training=0, validation=0)"
+            )
+            continue
+
         sequences = [load_sequence(path) for path in sequence_dirs]
+
         if len(sequences) < 10:
             raise ValueError(
-                f"{label}: at least 10 valid sequences are required; found {len(sequences)}"
+                f"{label}: at least 10 valid sequences are required; "
+                f"found {len(sequences)}"
             )
 
         indices = rng.permutation(len(sequences))
-        validation_count = max(1, round(len(sequences) * 0.20))
+
+        validation_count = max(1, round(len(sequences) * VALIDATION_RATIO))
+
         validation_indices = indices[:validation_count]
         training_indices = indices[validation_count:]
-        replay_indices = rng.choice(
-            training_indices,
-            size=min(REPLAY_PER_CLASS, len(training_indices)),
-            replace=False,
-        )
 
+        # Use every remaining sequence for training.
         validation_x.extend(sequences[index] for index in validation_indices)
         validation_y.extend([label_index] * len(validation_indices))
-        replay_x.extend(sequences[index] for index in replay_indices)
-        replay_y.extend([label_index] * len(replay_indices))
+
+        replay_x.extend(sequences[index] for index in training_indices)
+        replay_y.extend([label_index] * len(training_indices))
+
         counts[label] = len(sequences)
+
+        print(
+            f"{label}: total={len(sequences)}, "
+            f"training={len(training_indices)}, "
+            f"validation={len(validation_indices)}"
+        )
 
     return (
         np.asarray(replay_x, dtype=np.float32),
@@ -193,16 +214,20 @@ def accuracy(predictions, targets):
 
 
 def compare_per_class(labels, targets, baseline_predictions, candidate_predictions):
-    """Reject a candidate that adds more than one validation error in any class."""
+    """Reject a candidate if any class gains additional validation errors."""
     results = {}
     failed_classes = []
+
     for class_index, label in enumerate(labels):
         mask = targets == class_index
         sample_count = int(np.sum(mask))
+
         baseline_errors = int(np.sum(baseline_predictions[mask] != targets[mask]))
         candidate_errors = int(np.sum(candidate_predictions[mask] != targets[mask]))
-        allowed_errors = baseline_errors + 1
+
+        allowed_errors = baseline_errors
         passed = candidate_errors <= allowed_errors
+
         results[label] = {
             "validation_samples": sample_count,
             "baseline_errors": baseline_errors,
@@ -210,8 +235,10 @@ def compare_per_class(labels, targets, baseline_predictions, candidate_predictio
             "maximum_allowed_errors": allowed_errors,
             "passed": passed,
         }
+
         if not passed:
             failed_classes.append(label)
+
     return results, failed_classes
 
 
@@ -254,8 +281,11 @@ def mark_corrections_used(correction_ids, candidate_id):
         write_json(path, item)
 
 
-def run_training():
-    if not 5 <= MIN_CORRECTIONS <= 10:
+def run_training(mode="correction_replay"):
+    if mode not in ("replay_only", "correction_replay"):
+        raise ValueError(f"Unsupported training mode: {mode}")
+
+    if mode == "correction_replay" and not 5 <= MIN_CORRECTIONS <= 10:
         raise ValueError("SIGNSPEAKPH_TRAINING_THRESHOLD must be from 5 to 10.")
     if not DATASET_DIR.is_dir():
         raise FileNotFoundError(f"Replay dataset not found: {DATASET_DIR}")
@@ -264,20 +294,39 @@ def run_training():
             f"Production Keras checkpoint not found: {PRODUCTION_KERAS}"
         )
 
-    labels = read_json(LABELS_PATH)
+    version = VERSION_PATH.read_text(encoding="utf-8").strip()
+    labels_path = MODEL_DIR / f"labels_{version}.json"
+
+    if not labels_path.is_file():
+        raise FileNotFoundError(
+            f"Production labels for version {version} not found: {labels_path}"
+        )
+
+    labels = read_json(labels_path)
     if len(labels) != 22:
         raise ValueError(f"Expected 22 production labels, found {len(labels)}")
 
-    correction_x, correction_y, correction_ids = load_new_corrections(labels)
-    if len(correction_ids) < MIN_CORRECTIONS:
-        print(
-            f"Waiting for {MIN_CORRECTIONS} eligible approved corrections; "
-            f"found {len(correction_ids)}."
-        )
-        return
+    correction_x = np.empty((0, 30, 258), dtype=np.float32)
+    correction_y = np.empty((0,), dtype=np.int64)
+    correction_ids = []
+
+    if mode == "correction_replay":
+        correction_x, correction_y, correction_ids = load_new_corrections(labels)
+
+        if len(correction_ids) < MIN_CORRECTIONS:
+            print(
+                f"Waiting for {MIN_CORRECTIONS} eligible approved corrections; "
+                f"found {len(correction_ids)}."
+            )
+            return
+
+    excluded_training_labels = (
+        {"gusto", "hindi_gusto"} if mode == "replay_only" else None
+    )
 
     replay_x, replay_y, validation_x, validation_y, class_counts = load_replay_dataset(
-        labels
+        labels,
+        excluded_training_labels=excluded_training_labels,
     )
     version = VERSION_PATH.read_text(encoding="utf-8").strip()
     production_tflite = MODEL_DIR / f"action_{version}.tflite"
@@ -302,25 +351,33 @@ def run_training():
         )
 
     loss_name = getattr(model.loss, "__name__", str(model.loss)).lower()
+
     if "sparse_categorical" in loss_name:
         y_replay = replay_y
-        y_corrections = correction_y
         y_validation = validation_y
+        y_corrections = correction_y
+
     elif "categorical" in loss_name:
         y_replay = tf.keras.utils.to_categorical(replay_y, num_classes=len(labels))
-        y_corrections = tf.keras.utils.to_categorical(
-            correction_y, num_classes=len(labels)
-        )
         y_validation = tf.keras.utils.to_categorical(
             validation_y, num_classes=len(labels)
         )
+        y_corrections = tf.keras.utils.to_categorical(
+            correction_y, num_classes=len(labels)
+        )
+
     else:
         raise ValueError(f"Unsupported saved loss function: {model.loss}")
 
-    correction_x_repeated = np.repeat(correction_x, CORRECTION_REPEATS, axis=0)
-    correction_y_repeated = np.repeat(y_corrections, CORRECTION_REPEATS, axis=0)
-    train_x = np.concatenate([replay_x, correction_x_repeated], axis=0)
-    train_y = np.concatenate([y_replay, correction_y_repeated], axis=0)
+    if mode == "correction_replay":
+        correction_x_repeated = np.repeat(correction_x, CORRECTION_REPEATS, axis=0)
+        correction_y_repeated = np.repeat(y_corrections, CORRECTION_REPEATS, axis=0)
+
+        train_x = np.concatenate([replay_x, correction_x_repeated], axis=0)
+        train_y = np.concatenate([y_replay, correction_y_repeated], axis=0)
+    else:
+        train_x = replay_x
+        train_y = y_replay
 
     learning_rate = model.optimizer.learning_rate
     if hasattr(learning_rate, "assign"):
@@ -329,10 +386,12 @@ def run_training():
         model.optimizer.learning_rate = LEARNING_RATE
 
     print(f"Baseline production TFLite validation accuracy: {baseline_accuracy:.4f}")
-    print(
-        f"Training with {len(replay_x)} replay samples and "
-        f"{len(correction_ids)} approved corrections."
-    )
+    print(f"Training mode: {mode}")
+    print(f"Replay training samples: {len(replay_x)}")
+    print(f"Validation samples: {len(validation_x)}")
+
+    if mode == "correction_replay":
+        print(f"Approved corrections: {len(correction_ids)}")
     print(f"Fine-tuning for up to {EPOCHS} epochs at learning rate {LEARNING_RATE}.")
 
     early_stopping = tf.keras.callbacks.EarlyStopping(
@@ -389,6 +448,7 @@ def run_training():
     accepted = accuracy_drop <= MAX_VALIDATION_ACCURACY_DROP and not failed_classes
 
     manifest = {
+        "training_mode": mode,
         "candidate_id": candidate_id,
         "status": "validated" if accepted else "rejected",
         "created_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -397,7 +457,9 @@ def run_training():
         "labels": labels,
         "correction_ids": correction_ids,
         "replay_samples": len(replay_x),
-        "correction_repeats": CORRECTION_REPEATS,
+        "correction_repeats": (
+            CORRECTION_REPEATS if mode == "correction_replay" else 0
+        ),
         "validation_samples": len(validation_x),
         "dataset_sequences_per_class": class_counts,
         "baseline_production_tflite_accuracy": baseline_accuracy,
@@ -434,7 +496,8 @@ def run_training():
             "tflite_path": str(tflite_path.relative_to(ROOT)),
         },
     )
-    mark_corrections_used(correction_ids, candidate_id)
+    if mode == "correction_replay":
+        mark_corrections_used(correction_ids, candidate_id)
     print("Candidate PASSED validation and was staged for maintainer review.")
     print("The production Keras and TFLite files were NOT changed.")
     print(f"Review report: {candidate_dir / 'manifest.json'}")
@@ -514,9 +577,20 @@ def acquire_training_lock():
 
 
 def main():
+    parser = argparse.ArgumentParser(
+        description="Train an isolated SignSpeakPH model candidate."
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("correction_replay", "replay_only"),
+        default="correction_replay",
+        help="Training mode. Defaults to correction-based training.",
+    )
+    args = parser.parse_args()
+
     acquire_training_lock()
     try:
-        run_training()
+        run_training(mode=args.mode)
     finally:
         try:
             owner_pid = int(LOCK_PATH.read_text(encoding="ascii").strip())

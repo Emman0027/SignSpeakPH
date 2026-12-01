@@ -139,6 +139,72 @@
           <a href="/admin" class="guide-btn" role="button">Administrator Dashboard</a>
         </div>
 
+
+<section class="candidate-test-panel model-selection-panel" aria-labelledby="modelSelectionHeading">
+  <h3 id="modelSelectionHeading">Live Recognition Model</h3>
+
+  <p class="settings-hint">
+    Select which model processes live webcam predictions. Switching models does not replace or retrain the production model.
+  </p>
+
+  <div id="modelSelectionSignedOut" class="candidate-test-notice">
+    <p>Administrator sign-in is required to change the active recognition model.</p>
+    <a href="/admin" class="guide-btn candidate-signin-button">Sign in as Administrator</a>
+  </div>
+
+  <div id="modelSelectionControls" style="display:none;">
+    <p class="settings-hint">
+      Currently active: <strong id="activeModelLabel">Loading...</strong>
+    </p>
+
+
+    <label for="activeModelSelect" class="settings-label">
+      Choose recognition model
+    </label>
+
+    <select id="activeModelSelect" class="candidate-select">
+      <option value="production">Loading available models...</option>
+    </select>
+
+    <div class="candidate-test-actions">
+      <button id="applyModelBtn" class="correction-btn" type="button">
+        Apply Model
+      </button>
+      <button id="switchProductionBtn" class="clear-btn" type="button">
+        Switch to Production
+      </button>
+    </div>
+
+    <p id="modelSelectionStatus"
+       class="candidate-test-status"
+       role="status"
+       aria-live="polite"></p>
+
+    <div class="candidate-test-notice">
+      <strong>Model evaluation notice</strong>
+      <p>
+        Historical and candidate models are provided for controlled testing.
+        Switching models does not replace or retrain the production model.
+        Check each model's evaluation status and warnings before using it.
+      </p>
+      <p id="modelSelectionWarning" role="status" aria-live="polite"></p>
+    </div>
+
+
+    <p id="modelSelectionStatus" class="candidate-test-status" role="status" aria-live="polite"></p>
+
+<div class="candidate-test-notice">
+  <strong>Model evaluation notice</strong>
+  <p>
+    Historical and candidate models are provided for controlled testing.
+    Switching models does not replace or retrain the production model.
+    Check each model's evaluation status and warnings before using it.
+  </p>
+  <p id="modelSelectionWarning" role="status" aria-live="polite"></p>
+</div>
+  </div>
+</section>
+
         <section class="candidate-test-panel" aria-labelledby="candidateTestHeading">
           <h3 id="candidateTestHeading">Staged Candidate Testing</h3>
           <p class="settings-hint">Compare a validated candidate with the production model using one live camera sample. This test never promotes or replaces a model.</p>
@@ -806,6 +872,189 @@
       if (e.target === settingsModal) settingsModal.style.display = 'none';
     });
 
+
+    // --- Administrator live model selection ---
+    const modelSelectionSignedOut = document.getElementById('modelSelectionSignedOut');
+    const modelSelectionControls = document.getElementById('modelSelectionControls');
+    const activeModelLabel = document.getElementById('activeModelLabel');
+    const activeModelSelect = document.getElementById('activeModelSelect');
+    const applyModelBtn = document.getElementById('applyModelBtn');
+    const switchProductionBtn = document.getElementById('switchProductionBtn');
+    const modelSelectionStatus = document.getElementById('modelSelectionStatus');
+
+    let modelAdminCsrf = '';
+
+ 
+    function updateActiveModelDisplay(model) {
+      const selectedOption = Array.from(
+        activeModelSelect.options
+      ).find(option => option.value === model);
+
+      activeModelLabel.textContent = selectedOption
+        ? selectedOption.textContent
+        : model;
+
+      activeModelSelect.value = model;
+    }
+
+    async function loadModelSelectionOptions() {
+      modelSelectionStatus.textContent = '';
+      const warningElement = document.getElementById(
+        'modelSelectionWarning'
+      );
+
+      warningElement.textContent = '';
+
+      try {
+        const sessionResponse = await fetch('/admin/session', {
+          credentials: 'same-origin'
+        });
+
+        const sessionData = await sessionResponse.json();
+
+        if (!sessionData.authenticated) {
+          modelAdminCsrf = '';
+          modelSelectionSignedOut.style.display = 'block';
+          modelSelectionControls.style.display = 'none';
+
+          modelSelectionStatus.textContent =
+            sessionData.password_configured
+              ? 'Sign in as Administrator to change the active model.'
+              : 'Administrator password is not configured.';
+
+          return;
+        }
+
+        modelAdminCsrf = sessionData.csrf_token || '';
+
+        modelSelectionSignedOut.style.display = 'none';
+        modelSelectionControls.style.display = 'block';
+
+        const response = await fetch('/admin/model-selection', {
+          credentials: 'same-origin'
+        });
+
+        const data = await response.json();
+
+        if (!response.ok) {
+          throw new Error(
+            data.error || 'Could not load model selection.'
+          );
+        }
+
+        if (!Array.isArray(data.models)) {
+          throw new Error('Invalid model list received from server.');
+        }
+
+        // Remove old options and rebuild the list from MODEL_REGISTRY.
+        activeModelSelect.replaceChildren();
+
+        data.models.forEach(model => {
+          const option = document.createElement('option');
+
+          option.value = model.id;
+
+          option.textContent =
+            `${model.name} — ${model.status}`;
+
+          option.disabled = !model.available;
+
+          if (model.warning) {
+            option.title = model.warning;
+          } else if (model.description) {
+            option.title = model.description;
+          }
+
+          activeModelSelect.appendChild(option);
+        });
+
+        updateActiveModelDisplay(data.active_model);
+
+        applyModelBtn.disabled = false;
+        switchProductionBtn.disabled = false;
+
+        const unavailableCount = data.models.filter(
+          model => !model.available
+        ).length;
+
+        const activeModel = data.models.find(
+          model => model.id === data.active_model
+        );
+
+        if (activeModel && activeModel.warning) {
+          warningElement.textContent = activeModel.warning;
+        }
+
+        modelSelectionStatus.textContent =
+          `${data.models.length} registered models loaded. ` +
+          `${unavailableCount} unavailable.`;
+
+      } catch (error) {
+        modelSelectionStatus.textContent =
+          error.message || 'Could not load model settings.';
+      }
+    }
+
+    async function changeActiveModel(model) {
+      if (!modelAdminCsrf) {
+        modelSelectionStatus.textContent =
+          'Administrator session missing. Please sign in again.';
+        return;
+      }
+
+      applyModelBtn.disabled = true;
+      switchProductionBtn.disabled = true;
+      modelSelectionStatus.textContent = 'Applying model selection...';
+
+      try {
+        const response = await fetch('/admin/model-selection', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-CSRF-Token': modelAdminCsrf
+          },
+          body: JSON.stringify({ model: model })
+        });
+
+        const data = await response.json();
+
+        if (!response.ok) {
+          throw new Error(data.error || 'Could not change active model.');
+        }
+
+updateActiveModelDisplay(data.active_model);
+
+const warningElement = document.getElementById(
+  'modelSelectionWarning'
+);
+
+warningElement.textContent = data.warning || '';
+
+modelSelectionStatus.textContent =
+  data.message + ' New predictions will use this model.';
+      } catch (error) {
+        modelSelectionStatus.textContent =
+          'Model switch failed: ' + error.message;
+      } finally {
+        applyModelBtn.disabled = false;
+        switchProductionBtn.disabled = false;
+      }
+    }
+
+    applyModelBtn.addEventListener('click', () => {
+      changeActiveModel(activeModelSelect.value);
+    });
+
+    switchProductionBtn.addEventListener('click', () => {
+      activeModelSelect.value = 'production';
+      changeActiveModel('production');
+    });
+
+    document.getElementById('openSettingsBtn').addEventListener(
+      'click',
+      loadModelSelectionOptions
+    );
 
     // --- Read-only live comparison of production and staged candidate models ---
     const candidateTestSignedOut = document.getElementById('candidateTestSignedOut');

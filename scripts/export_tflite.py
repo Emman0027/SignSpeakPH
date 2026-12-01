@@ -1,4 +1,4 @@
-"""Export the trained Keras model (action.h5) to the TFLite file the app loads.
+﻿"""Export the trained Keras model (action.keras or action.h5) to the TFLite file the app loads.
 
 Why this script exists
 ----------------------
@@ -15,6 +15,7 @@ Usage (run from the repo root, in the training environment that has
 TensorFlow installed):
 
     python scripts/export_tflite.py
+    python scripts/export_tflite.py --model path/to/action.keras
     python scripts/export_tflite.py --h5 path/to/action.h5
 
 Needs: tensorflow (2.14 - 2.16). With TF >= 2.16 also: pip install tf_keras
@@ -50,30 +51,43 @@ def read_version() -> str:
     return "v1.0.0"
 
 
-def find_h5(explicit):
+def find_model(explicit):
     if explicit:
-        return Path(explicit)
-    for candidate in (MODELS_DIR / "action.h5", REPO_ROOT / "action.h5"):
-        if candidate.exists():
+        path = Path(explicit)
+        if not path.is_file():
+            sys.exit(f"Model file not found: {path}")
+        return path
+
+    for candidate in (
+        MODELS_DIR / "action.keras",
+        MODELS_DIR / "action.h5",
+        REPO_ROOT / "action.keras",
+        REPO_ROOT / "action.h5",
+    ):
+        if candidate.is_file():
             return candidate
-    sys.exit("action.h5 not found. Pass it with --h5 <path>.")
+
+    sys.exit("No action.keras or action.h5 found. Pass --model <path>.")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--h5", help="path to the trained action.h5")
+    parser.add_argument("--model", help="path to a trained .keras or .h5 model")
+    parser.add_argument("--h5", help="legacy alias for --model")
     parser.add_argument("--out", help="output .tflite path (default: versioned)")
     parser.add_argument("--tolerance", type=float, default=1e-3)
     args = parser.parse_args()
 
     version = read_version()
-    h5_path = find_h5(args.h5)
+    if args.model and args.h5:
+        parser.error("Use either --model or --h5, not both.")
+    model_path = find_model(args.model or args.h5)
     out_path = Path(args.out) if args.out else MODELS_DIR / f"action_{version}.tflite"
 
-    model = keras.models.load_model(h5_path, compile=False)
+    model = keras.models.load_model(model_path, compile=False)
     _, seq_len, n_feat = model.input_shape
     n_classes = model.output_shape[-1]
-    print(f"Loaded {h5_path.name}: input={seq_len}x{n_feat}, classes={n_classes}")
+    print(f"Loaded {model_path.name}: input={seq_len}x{n_feat}, classes={n_classes}")
 
     labels_path = MODELS_DIR / f"labels_{version}.json"
     if labels_path.exists():

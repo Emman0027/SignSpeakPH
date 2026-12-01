@@ -21,7 +21,6 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[1]
 APP_PATH = ROOT / "app.py"
 
@@ -67,7 +66,9 @@ def validate_assets() -> None:
         try:
             data = json.loads(labels_path.read_text(encoding="utf-8"))
             if isinstance(data, dict):
-                labels = data.get("actions") or data.get("labels") or data.get("classes")
+                labels = (
+                    data.get("actions") or data.get("labels") or data.get("classes")
+                )
             else:
                 labels = data
             if not isinstance(labels, list) or not labels:
@@ -78,7 +79,9 @@ def validate_assets() -> None:
     if missing or invalid:
         details = []
         if missing:
-            details.append("Missing required Hybrid 1 files:\n  - " + "\n  - ".join(missing))
+            details.append(
+                "Missing required Hybrid 1 files:\n  - " + "\n  - ".join(missing)
+            )
         if invalid:
             details.append("Invalid label files:\n  - " + "\n  - ".join(invalid))
         raise RuntimeError("\n".join(details))
@@ -111,8 +114,8 @@ def main() -> int:
         updated = original
 
         # 1. Register Hybrid 1. Existing Settings UI reads this registry dynamically.
-        registry_anchor = '    # Validated candidate\n'
-        registry_entry = '''    # Hybrid 1: equal voting across the four historical releases only.
+        registry_anchor = "    # Validated candidate\n"
+        registry_entry = """    # Hybrid 1: equal voting across the four historical releases only.
     "hybrid_1": {
         "name": "Hybrid 1 — Historical Ensemble (Experimental)",
         "kind": "hybrid_voting",
@@ -145,7 +148,7 @@ def main() -> int:
             "overlap with historical training data. Test live before relying on it."
         ),
     },
-'''
+"""
         updated = replace_once(
             updated,
             registry_anchor,
@@ -154,11 +157,11 @@ def main() -> int:
         )
 
         # 2. Load four isolated TFLite interpreters as one cached ensemble runtime.
-        runtime_anchor = '''        info = MODEL_REGISTRY[model_id]
+        runtime_anchor = """        info = MODEL_REGISTRY[model_id]
 
         model_path = _model_file_path(info["model_path"])
-'''
-        runtime_code = '''        info = MODEL_REGISTRY[model_id]
+"""
+        runtime_code = """        info = MODEL_REGISTRY[model_id]
 
         if info["kind"] == "hybrid_voting":
             members = []
@@ -226,7 +229,7 @@ def main() -> int:
             return runtime
 
         model_path = _model_file_path(info["model_path"])
-'''
+"""
         updated = replace_once(
             updated,
             runtime_anchor,
@@ -235,14 +238,14 @@ def main() -> int:
         )
 
         # 3. Add Hybrid 1 to the existing Settings availability check.
-        availability_anchor = '''            if model_id != "production":
+        availability_anchor = """            if model_id != "production":
                 model_path = _model_file_path(info["model_path"])
 
                 available = os.path.isfile(model_path)
 
                 if info["kind"] == "tflite_manifest":
-'''
-        availability_code = '''            if model_id != "production":
+"""
+        availability_code = """            if model_id != "production":
                 if info["kind"] == "hybrid_voting":
                     available = all(
                         os.path.isfile(_model_file_path(member["model_path"]))
@@ -254,7 +257,7 @@ def main() -> int:
                     available = os.path.isfile(model_path)
 
                 if info["kind"] == "tflite_manifest":
-'''
+"""
         updated = replace_once(
             updated,
             availability_anchor,
@@ -263,10 +266,10 @@ def main() -> int:
         )
 
         # 4. Run each member on the same landmark sequence and produce vote scores.
-        inference_anchor = '''    else:
+        inference_anchor = """    else:
         return jsonify({"error": "Unsupported model runtime."}), 500
-'''
-        inference_code = '''    elif runtime["kind"] == "hybrid_voting":
+"""
+        inference_code = """    elif runtime["kind"] == "hybrid_voting":
         vote_counts = {label: 0 for label in runtime["labels"]}
         member_predictions = {}
 
@@ -326,7 +329,7 @@ def main() -> int:
 
     else:
         return jsonify({"error": "Unsupported model runtime."}), 500
-'''
+"""
         updated = replace_once(
             updated,
             inference_anchor,

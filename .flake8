@@ -1,5 +1,9 @@
 [flake8]
 max-line-length = 100
 per-file-ignores =
-    app.py:E402,
+    app.py:E402
+    scripts/diagnose_validation_errors.py:E402
+    scripts/train_full_candidate.py:E402
+    scripts/visualize_sign_dataset.py:E402
+    scripts/visualize_sign_errors.py:E402
     tests/*:F401,E501

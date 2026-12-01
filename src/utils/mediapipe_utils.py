@@ -139,14 +139,14 @@ if __name__ == "__main__":
     print("Testing MediaPipe Tasks API...")
     try:
         pose, hands = create_models()
-        print("✓ Models created successfully")
+        print("[OK] Models created successfully")
         # Test with a dummy image
         dummy_img = np.zeros((480, 640, 3), dtype=np.uint8)
         _, (pose_res, hands_res) = mediapipe_detection(dummy_img, (pose, hands))
         kpts = extract_keypoints((pose_res, hands_res))
-        print(f"✓ Keypoints extracted: shape={kpts.shape}")
+        print(f"[OK] Keypoints extracted: shape={kpts.shape}")
         assert kpts.shape == (258,), f"Expected 258, got {kpts.shape}"
-        print("✓ All tests passed!")
+        print("[OK] All tests passed!")
     except Exception as e:
-        print(f"✗ Test failed: {e}")
+        print(f"[FAIL] Test failed: {e}")
         sys.exit(1)
