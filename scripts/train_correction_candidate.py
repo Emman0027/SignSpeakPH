@@ -7,6 +7,7 @@ import argparse
 import errno
 import json
 import os
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -15,11 +16,13 @@ import numpy as np
 import tensorflow as tf
 
 ROOT = Path(__file__).resolve().parents[1]
-import sys
-
 sys.path.insert(0, str(ROOT))
 
-from src.submission_storage import list_submissions, using_r2
+from src.submission_storage import (  # noqa: E402
+    list_submissions,
+    save_submission,
+    using_r2,
+)
 MODEL_DIR = ROOT / "data" / "models" / "production"
 DATASET_DIR = MODEL_DIR / "MP_Data"
 CORRECTIONS_DIR = ROOT / "data" / "corrections" / "approved"
@@ -62,6 +65,12 @@ def sync_r2_approved_corrections():
         if not correction_id:
             continue
         destination = CORRECTIONS_DIR / f"{correction_id}.json"
+        if destination.is_file():
+            existing = read_json(destination)
+            if existing.get("training_status") == "trained_candidate":
+                item["training_status"] = "trained_candidate"
+                item["candidate_id"] = existing.get("candidate_id")
+                item["trained_at"] = existing.get("trained_at")
         write_json(destination, item)
         synced += 1
 
@@ -302,6 +311,8 @@ def mark_corrections_used(correction_ids, candidate_id):
         item["candidate_id"] = candidate_id
         item["trained_at"] = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
         write_json(path, item)
+        if using_r2():
+            save_submission("correction", "approved", correction_id, item)
 
 
 def run_training(mode="correction_replay"):
