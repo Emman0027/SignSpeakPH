@@ -1810,42 +1810,42 @@ def admin_submissions():
                 404,
             )
 
-        new_status = "approved" if action == "approve" else "rejected"
-        submission["status"] = new_status
-        submission["reviewed_at"] = time.strftime(
-            "%Y-%m-%d %H:%M:%S", time.localtime()
-        )
-        move_submission(kind, identifier, "pending", new_status, submission)
-
-        if kind == "correction":
-            if using_r2():
+        cloud_storage = using_r2()
+        if kind == "correction" and not cloud_storage:
+            script = os.path.join(BASE_DIR, "scripts", "manage_corrections.py")
+            command = [sys.executable, script, action, identifier]
+            result = subprocess.run(
+                command, cwd=BASE_DIR, capture_output=True, text=True, timeout=1800
+            )
+            if result.returncode != 0:
+                logger.error(
+                    "Correction review failed: %s", result.stderr or result.stdout
+                )
+                return (
+                    jsonify(
+                        {"error": "Correction review failed. Check the application log."}
+                    ),
+                    500,
+                )
+            message = (result.stdout or "").strip()
+        else:
+            new_status = "approved" if action == "approve" else "rejected"
+            submission["status"] = new_status
+            submission["reviewed_at"] = time.strftime(
+                "%Y-%m-%d %H:%M:%S", time.localtime()
+            )
+            move_submission(kind, identifier, "pending", new_status, submission)
+            if kind == "correction":
                 message = (
                     f"Correction {action}d and saved to persistent storage. "
                     "It is retained for later offline mini-training; the live model was not changed."
                 )
             else:
-                script = os.path.join(BASE_DIR, "scripts", "manage_corrections.py")
-                command = [sys.executable, script, action, identifier]
-                result = subprocess.run(
-                    command, cwd=BASE_DIR, capture_output=True, text=True, timeout=1800
+                message = (
+                    f"New sign {action}{'d' if action.endswith('e') else 'ed'} and saved "
+                    "to persistent submission storage. It remains outside the live model "
+                    "until separately trained and evaluated."
                 )
-                if result.returncode != 0:
-                    logger.error(
-                        "Correction review failed: %s", result.stderr or result.stdout
-                    )
-                    return (
-                        jsonify(
-                            {"error": "Correction review failed. Check the application log."}
-                        ),
-                        500,
-                    )
-                message = (result.stdout or "").strip()
-        else:
-            message = (
-                f"New sign {action}{'d' if action.endswith('e') else 'ed'} and saved "
-                "to persistent submission storage. It remains outside the live model "
-                "until separately trained and evaluated."
-            )
         return jsonify({"status": "success", "message": message}), 200
     except Exception:
         logger.exception("Submission review failed")
