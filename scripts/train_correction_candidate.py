@@ -14,9 +14,12 @@ from pathlib import Path
 import numpy as np
 import tensorflow as tf
 
-from src.submission_storage import list_submissions, using_r2
-
 ROOT = Path(__file__).resolve().parents[1]
+import sys
+
+sys.path.insert(0, str(ROOT))
+
+from src.submission_storage import list_submissions, using_r2
 MODEL_DIR = ROOT / "data" / "models" / "production"
 DATASET_DIR = MODEL_DIR / "MP_Data"
 CORRECTIONS_DIR = ROOT / "data" / "corrections" / "approved"
