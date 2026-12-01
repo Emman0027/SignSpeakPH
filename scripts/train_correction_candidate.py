@@ -1,4 +1,4 @@
-﻿"""Train and evaluate an isolated SignSpeakPH correction candidate.
+"""Train and evaluate an isolated SignSpeakPH correction candidate.
 
 This script never modifies the production Keras or TFLite model.
 """
@@ -13,6 +13,8 @@ from pathlib import Path
 
 import numpy as np
 import tensorflow as tf
+
+from src.submission_storage import list_submissions, using_r2
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL_DIR = ROOT / "data" / "models" / "production"
@@ -44,6 +46,24 @@ def write_json(path, data):
         json.dump(data, handle, indent=2)
     temporary.replace(path)
 
+
+
+def sync_r2_approved_corrections():
+    """Download approved R2 correction records for offline candidate training."""
+    if not using_r2():
+        return 0
+
+    synced = 0
+    for item in list_submissions("correction", "approved"):
+        correction_id = str(item.get("id", ""))
+        if not correction_id:
+            continue
+        destination = CORRECTIONS_DIR / f"{correction_id}.json"
+        write_json(destination, item)
+        synced += 1
+
+    print(f"Synced {synced} approved correction(s) from Cloudflare R2.")
+    return synced
 
 def load_sequence(sequence_dir):
     frame_files = list(sequence_dir.glob("*.npy"))
@@ -311,6 +331,7 @@ def run_training(mode="correction_replay"):
     correction_ids = []
 
     if mode == "correction_replay":
+        sync_r2_approved_corrections()
         correction_x, correction_y, correction_ids = load_new_corrections(labels)
 
         if len(correction_ids) < MIN_CORRECTIONS:
