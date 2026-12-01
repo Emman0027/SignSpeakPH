@@ -77,6 +77,7 @@ def sync_r2_approved_corrections():
     print(f"Synced {synced} approved correction(s) from Cloudflare R2.")
     return synced
 
+
 def load_sequence(sequence_dir):
     frame_files = list(sequence_dir.glob("*.npy"))
     try:
