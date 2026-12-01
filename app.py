@@ -83,11 +83,11 @@ FEEDBACK_SUBMISSIONS = Counter(
     "feedback_submissions_total", "Total feedback submissions", ["rating"]
 )
 
+import tensorflow as tf
+
 try:
     import tflite_runtime.interpreter as tflite
 except ModuleNotFoundError:
-    import tensorflow as tf
-
     tflite = tf.lite
 
 from src.config.settings import (
@@ -134,6 +134,507 @@ def _load_disabled_signs():
 
 
 DISABLED_SIGNS = _load_disabled_signs()
+
+# ============================================================
+# MODEL REGISTRY AND ACTIVE MODEL SELECTION
+# ============================================================
+# Supports:
+# - Current production model
+# - Historical TFLite releases
+# - Validated and rejected candidate models
+# - Full retraining models
+#
+# Switching models only changes the model used for inference.
+# It does NOT overwrite or retrain the production model.
+
+MODEL_REGISTRY = {
+    "production": {
+        "name": "Production Model (Current)",
+        "kind": "production",
+        "status": "stable",
+        "description": "Current production TFLite model.",
+    },
+    # Historical production releases
+    "v1.0.0": {
+        "name": "Historical Model v1.0.0",
+        "kind": "tflite",
+        "model_path": "data/models/production/action_v1.0.0.tflite",
+        "labels_path": "data/models/production/labels_v1.0.0.json",
+        "config_path": "data/models/production/config_v1.0.0.json",
+        "status": "historical",
+    },
+    "v1.1.0": {
+        "name": "Historical Model v1.1.0",
+        "kind": "tflite",
+        "model_path": "data/models/production/action_v1.1.0.tflite",
+        "labels_path": "data/models/production/labels_v1.1.0.json",
+        "config_path": "data/models/production/config_v1.1.0.json",
+        "status": "historical",
+    },
+    "v1.2.0": {
+        "name": "Historical Model v1.2.0",
+        "kind": "tflite",
+        "model_path": "data/models/production/action_v1.2.0.tflite",
+        "labels_path": "data/models/production/labels_v1.2.0.json",
+        "config_path": "data/models/production/config_v1.2.0.json",
+        "status": "historical",
+    },
+    "v1.3.0": {
+        "name": "Historical Model v1.3.0",
+        "kind": "tflite",
+        "model_path": "data/models/production/action_v1.3.0.tflite",
+        "labels_path": "data/models/production/labels_v1.3.0.json",
+        "config_path": "data/models/production/config_v1.3.0.json",
+        "status": "historical",
+    },
+    # Validated candidate
+    "candidate_20261126_022649_b1f6402c": {
+        "name": "Candidate — Nov 26 (Validated)",
+        "kind": "tflite_manifest",
+        "model_path": (
+            "data/models/candidates/" "candidate_20261126_022649_b1f6402c/action.tflite"
+        ),
+        "manifest_path": (
+            "data/models/candidates/" "candidate_20261126_022649_b1f6402c/manifest.json"
+        ),
+        "status": "validated",
+    },
+    # Rejected candidates — available for controlled testing
+    "candidate_20261129_135000_6af0a1ab": {
+        "name": "Candidate — Nov 29 (Rejected: hindi_gusto)",
+        "kind": "tflite_manifest",
+        "model_path": (
+            "data/models/candidates/" "candidate_20261129_135000_6af0a1ab/action.tflite"
+        ),
+        "manifest_path": (
+            "data/models/candidates/" "candidate_20261129_135000_6af0a1ab/manifest.json"
+        ),
+        "status": "rejected",
+        "warning": "Failed validation for hindi_gusto.",
+    },
+    "candidate_20261129_141847_f33a0e70": {
+        "name": "Candidate — Nov 29 (Rejected)",
+        "kind": "tflite_manifest",
+        "model_path": (
+            "data/models/candidates/" "candidate_20261129_141847_f33a0e70/action.tflite"
+        ),
+        "manifest_path": (
+            "data/models/candidates/" "candidate_20261129_141847_f33a0e70/manifest.json"
+        ),
+        "status": "rejected",
+        "warning": "Failed validation for gusto and hindi_gusto.",
+    },
+    "candidate_20261129_142949_a33cefe1": {
+        "name": "Candidate — Nov 29 (Rejected)",
+        "kind": "tflite_manifest",
+        "model_path": (
+            "data/models/candidates/" "candidate_20261129_142949_a33cefe1/action.tflite"
+        ),
+        "manifest_path": (
+            "data/models/candidates/" "candidate_20261129_142949_a33cefe1/manifest.json"
+        ),
+        "status": "rejected",
+        "warning": "Failed validation for gusto and hindi_gusto.",
+    },
+    "candidate_20261129_144226_32150fc7": {
+        "name": "Candidate — Nov 29 (Incomplete Coverage)",
+        "kind": "tflite_manifest",
+        "model_path": (
+            "data/models/candidates/" "candidate_20261129_144226_32150fc7/action.tflite"
+        ),
+        "manifest_path": (
+            "data/models/candidates/" "candidate_20261129_144226_32150fc7/manifest.json"
+        ),
+        "status": "incomplete",
+        "warning": "gusto and hindi_gusto had no validation samples.",
+    },
+    # Full retraining model
+    "full_retrain_20261130_115924": {
+        "name": "Full Retrain — Nov 30 (Pending Evaluation)",
+        "kind": "tflite_labels",
+        "model_path": (
+            "data/models/candidates/"
+            "full_retrain_20261130_115924/action_v1.3.0_test.tflite"
+        ),
+        "labels_path": (
+            "data/models/candidates/" "full_retrain_20261130_115924/labels.json"
+        ),
+        "status": "pending evaluation",
+        "warning": "Requires further independent evaluation.",
+    },
+    # Experimental Keras candidate
+    "candidate_20261201_123533": {
+        "name": "Candidate — Dec 1 (Experimental)",
+        "kind": "keras_config",
+        "model_path": (
+            "data/models/retraining/candidates/"
+            "candidate_20261201_123533/best_candidate.keras"
+        ),
+        "labels_path": (
+            "data/models/retraining/candidates/" "candidate_20261201_123533/labels.json"
+        ),
+        "config_path": (
+            "data/models/retraining/candidates/" "candidate_20261201_123533/config.json"
+        ),
+        "status": "experimental",
+        "warning": (
+            "Its reported test result covers kamusta only, "
+            "not all 22 signs. It has not passed independent "
+            "unseen-signer evaluation."
+        ),
+    },
+}
+
+
+# ============================================================
+# MODEL SYNCHRONIZATION AND CACHE
+# ============================================================
+
+_active_model_lock = threading.RLock()
+_inference_lock = threading.Lock()
+
+MODEL_RUNTIME_CACHE = {}
+
+ACTIVE_MODEL = "production"
+
+
+# ============================================================
+# MODEL FILE HELPERS
+# ============================================================
+
+
+def _model_file_path(relative_path):
+    """Convert a project-relative model path into an absolute path."""
+    normalized = relative_path.replace("\\", "/")
+    return os.path.join(BASE_DIR, *normalized.split("/"))
+
+
+def _read_model_labels(labels_path):
+    """Load class labels from a JSON file."""
+    full_path = _model_file_path(labels_path)
+
+    with open(full_path, "r", encoding="utf-8") as handle:
+        data = json.load(handle)
+
+    if isinstance(data, list):
+        labels = data
+    elif isinstance(data, dict):
+        labels = data.get("actions") or data.get("labels") or data.get("classes")
+    else:
+        labels = None
+
+    if not isinstance(labels, list) or not labels:
+        raise ValueError(f"Invalid or empty labels file: {full_path}")
+
+    return [str(label) for label in labels]
+
+
+def _read_candidate_manifest(manifest_path):
+    """Read candidate manifest and extract its class labels."""
+    full_path = _model_file_path(manifest_path)
+
+    with open(full_path, "r", encoding="utf-8") as handle:
+        manifest = json.load(handle)
+
+    labels = (
+        manifest.get("labels") or manifest.get("actions") or manifest.get("classes")
+    )
+
+    if not isinstance(labels, list) or not labels:
+        raise ValueError(f"Manifest does not contain valid labels: {full_path}")
+
+    return [str(label) for label in labels]
+
+
+def _read_model_threshold(config_path, default=0.70):
+    """Read model-specific confidence threshold when available."""
+    if not config_path:
+        return default
+
+    full_path = _model_file_path(config_path)
+
+    if not os.path.isfile(full_path):
+        return default
+
+    with open(full_path, "r", encoding="utf-8") as handle:
+        config = json.load(handle)
+
+    threshold = config.get(
+        "threshold",
+        config.get("confidence_threshold", default),
+    )
+
+    try:
+        threshold = float(threshold)
+    except (TypeError, ValueError):
+        threshold = default
+
+    if not 0.0 <= threshold <= 1.0:
+        return default
+
+    return threshold
+
+
+# ============================================================
+# MODEL RUNTIME LOADER
+# ============================================================
+
+
+def _load_model_runtime(model_id):
+    """
+    Load and cache a model runtime.
+
+    Production continues using the existing production interpreter.
+    Historical and candidate models get their own separate runtimes.
+    """
+
+    if model_id == "production":
+        return {
+            "kind": "production",
+            "labels": list(ACTIONS),
+            "threshold": THRESHOLD,
+        }
+
+    if model_id not in MODEL_REGISTRY:
+        raise ValueError(f"Unknown model ID: {model_id}")
+
+    with _active_model_lock:
+        if model_id in MODEL_RUNTIME_CACHE:
+            return MODEL_RUNTIME_CACHE[model_id]
+
+        info = MODEL_REGISTRY[model_id]
+
+        model_path = _model_file_path(info["model_path"])
+
+        if not os.path.isfile(model_path):
+            raise FileNotFoundError(f"Model file not found: {model_path}")
+
+        # Load labels
+        if info["kind"] == "tflite_manifest":
+            labels = _read_candidate_manifest(info["manifest_path"])
+        else:
+            labels = _read_model_labels(info["labels_path"])
+
+        threshold = _read_model_threshold(info.get("config_path"))
+
+        # ----------------------------------------------------
+        # TFLite models
+        # ----------------------------------------------------
+
+        if info["kind"] in (
+            "tflite",
+            "tflite_manifest",
+            "tflite_labels",
+        ):
+            model_interpreter = tflite.Interpreter(
+                model_path=model_path,
+                num_threads=2,
+            )
+
+            model_interpreter.allocate_tensors()
+
+            input_info = model_interpreter.get_input_details()
+            output_info = model_interpreter.get_output_details()
+
+            if len(input_info) != 1 or len(output_info) != 1:
+                raise ValueError(f"{model_id} must have one input and one output.")
+
+            input_shape = tuple(input_info[0]["shape"])
+            output_shape = tuple(output_info[0]["shape"])
+
+            if input_shape != (1, 30, 258):
+                raise ValueError(
+                    f"{model_id} input shape is {input_shape}; "
+                    "expected (1, 30, 258)."
+                )
+
+            if output_shape[-1] != len(labels):
+                raise ValueError(
+                    f"{model_id} output has {output_shape[-1]} classes, "
+                    f"but its labels file has {len(labels)} labels."
+                )
+
+            if input_info[0]["dtype"] != np.float32:
+                raise ValueError(
+                    f"{model_id} expects {input_info[0]['dtype']}; "
+                    "the current inference pipeline supplies float32."
+                )
+
+            runtime = {
+                "kind": "tflite",
+                "interpreter": model_interpreter,
+                "input_details": input_info,
+                "output_details": output_info,
+                "labels": labels,
+                "threshold": threshold,
+                "lock": threading.Lock(),
+            }
+
+        # ----------------------------------------------------
+        # Keras models
+        # ----------------------------------------------------
+
+        elif info["kind"] == "keras_config":
+            keras_model = tf.keras.models.load_model(
+                model_path,
+                compile=False,
+            )
+
+            input_shape = tuple(keras_model.input_shape)
+            output_shape = tuple(keras_model.output_shape)
+
+            if input_shape != (None, 30, 258):
+                raise ValueError(
+                    f"{model_id} input shape is {input_shape}; "
+                    "expected (None, 30, 258)."
+                )
+
+            if output_shape[-1] != len(labels):
+                raise ValueError(
+                    f"{model_id} output has {output_shape[-1]} classes, "
+                    f"but its labels file has {len(labels)} labels."
+                )
+
+            runtime = {
+                "kind": "keras",
+                "model": keras_model,
+                "labels": labels,
+                "threshold": threshold,
+            }
+
+        else:
+            raise ValueError(f"Unsupported model type: {info['kind']}")
+
+        MODEL_RUNTIME_CACHE[model_id] = runtime
+
+        logger.info(
+            "Model runtime loaded: %s (%s)",
+            model_id,
+            info["status"],
+        )
+
+        return runtime
+
+
+# ============================================================
+# ACTIVE MODEL PREFERENCE
+# ============================================================
+
+
+def _read_active_model_preference():
+    """Read saved model selection, defaulting safely to production."""
+
+    try:
+        with open(
+            RECOGNITION_SETTINGS_PATH,
+            "r",
+            encoding="utf-8",
+        ) as handle:
+            saved = json.load(handle)
+
+        selected = saved.get("active_model", "production")
+
+        # Backward compatibility with the old selector.
+        if selected == "experimental":
+            selected = "candidate_20261201_123533"
+
+        if selected in MODEL_REGISTRY:
+            return selected
+
+    except (
+        OSError,
+        json.JSONDecodeError,
+        AttributeError,
+    ):
+        pass
+
+    return "production"
+
+
+def _save_active_model_preference(selected):
+    """Save the selected model without overwriting other settings."""
+
+    if selected not in MODEL_REGISTRY:
+        raise ValueError("Unsupported model selection.")
+
+    os.makedirs(
+        os.path.dirname(RECOGNITION_SETTINGS_PATH),
+        exist_ok=True,
+    )
+
+    with _recognition_settings_lock:
+        saved = {}
+
+        try:
+            with open(
+                RECOGNITION_SETTINGS_PATH,
+                "r",
+                encoding="utf-8",
+            ) as handle:
+                existing = json.load(handle)
+
+            if isinstance(existing, dict):
+                saved = existing
+
+        except (OSError, json.JSONDecodeError):
+            pass
+
+        saved["active_model"] = selected
+
+        temporary_path = RECOGNITION_SETTINGS_PATH + ".tmp"
+
+        with open(
+            temporary_path,
+            "w",
+            encoding="utf-8",
+        ) as handle:
+            json.dump(saved, handle, indent=2)
+
+        os.replace(
+            temporary_path,
+            RECOGNITION_SETTINGS_PATH,
+        )
+
+
+# ============================================================
+# INITIALIZE ACTIVE MODEL
+# ============================================================
+
+
+def _initialize_active_model():
+    """
+    Restore saved model selection.
+
+    If the selected model is unavailable or invalid,
+    automatically fall back to production.
+    """
+
+    selected = _read_active_model_preference()
+
+    try:
+        _load_model_runtime(selected)
+
+        logger.info(
+            "Active recognition model restored: %s",
+            selected,
+        )
+
+        return selected
+
+    except Exception:
+        logger.exception(
+            "Could not restore model %s. " "Falling back to production.",
+            selected,
+        )
+
+        return "production"
+
+
+ACTIVE_MODEL = _initialize_active_model()
+
+# ============================================================
+# END MODEL REGISTRY
+# ============================================================
 
 app = Flask(__name__)
 # Admin sessions are signed with a per-installation secret. Set a persistent
@@ -275,13 +776,32 @@ def recognition_settings():
 
     try:
         os.makedirs(os.path.dirname(RECOGNITION_SETTINGS_PATH), exist_ok=True)
+
         with _recognition_settings_lock:
+            saved = {}
+
+            try:
+                with open(RECOGNITION_SETTINGS_PATH, "r", encoding="utf-8") as handle:
+                    existing = json.load(handle)
+
+                if isinstance(existing, dict):
+                    saved = existing
+
+            except (OSError, json.JSONDecodeError):
+                pass
+
+            saved["disabled_signs"] = sorted(updated)
+
             temporary_path = RECOGNITION_SETTINGS_PATH + ".tmp"
+
             with open(temporary_path, "w", encoding="utf-8") as handle:
-                json.dump({"disabled_signs": sorted(updated)}, handle, indent=2)
+                json.dump(saved, handle, indent=2)
+
             os.replace(temporary_path, RECOGNITION_SETTINGS_PATH)
             DISABLED_SIGNS = updated
+
         return jsonify({"status": "success", "disabled_signs": sorted(updated)}), 200
+
     except OSError:
         logger.exception("Could not save recognition settings")
         return jsonify({"error": "Could not save recognition settings"}), 500
@@ -318,35 +838,96 @@ def predict_batch():
         sequence.append(keypoints)
     t1 = time.time()
 
-    input_data = np.expand_dims(sequence, axis=0).astype(np.float32)  # (1, 30, 258)
-    interpreter.set_tensor(input_details[0]["index"], input_data)
-    interpreter.invoke()
-    res = interpreter.get_tensor(output_details[0]["index"])[0]
+    input_data = np.expand_dims(sequence, axis=0).astype(np.float32)
+
+    # Snapshot the active model selection.
+    with _active_model_lock:
+        selected_model = ACTIVE_MODEL
+
+    # Load the selected model runtime.
+    runtime = _load_model_runtime(selected_model)
+
+    # Run inference using the selected model.
+    if runtime["kind"] == "production":
+        with _inference_lock:
+            interpreter.set_tensor(
+                input_details[0]["index"],
+                input_data,
+            )
+            interpreter.invoke()
+
+            res = interpreter.get_tensor(output_details[0]["index"])[0]
+
+    elif runtime["kind"] == "tflite":
+        with runtime["lock"]:
+            model_interpreter = runtime["interpreter"]
+
+            model_interpreter.set_tensor(
+                runtime["input_details"][0]["index"],
+                input_data,
+            )
+
+            model_interpreter.invoke()
+
+            res = model_interpreter.get_tensor(runtime["output_details"][0]["index"])[0]
+
+    elif runtime["kind"] == "keras":
+        res = runtime["model"](
+            input_data,
+            training=False,
+        ).numpy()[0]
+
+    else:
+        return jsonify({"error": "Unsupported model runtime."}), 500
+
     t2 = time.time()
 
-    # Exclude disabled classes before selecting the highest-scoring prediction.
-    # The original model output remains untouched; this is a runtime-only filter.
+    # Use the selected model's own labels and threshold.
+    selected_actions = runtime["labels"]
+    selected_threshold = runtime["threshold"]
+
+    # Exclude disabled signs before selecting the highest score.
     with _recognition_settings_lock:
         disabled_signs = DISABLED_SIGNS.copy()
 
-    selectable_scores = np.asarray(res, dtype=np.float32).copy()
-    for class_index, sign in enumerate(ACTIONS):
+    selectable_scores = np.asarray(
+        res,
+        dtype=np.float32,
+    ).copy()
+
+    for class_index, sign in enumerate(selected_actions):
         if sign in disabled_signs:
             selectable_scores[class_index] = -np.inf
 
     if not np.isfinite(selectable_scores).any():
         return (
-            jsonify({"text": "", "confidence": 0.0, "message": "No enabled signs"}),
+            jsonify(
+                {
+                    "text": "",
+                    "confidence": 0.0,
+                    "message": "No enabled signs",
+                    "model_id": selected_model,
+                }
+            ),
             200,
         )
 
     idx = int(np.argmax(selectable_scores))
     confidence = float(res[idx])
 
-    # Check if the predicted sign is prohibited
-    predicted_sign = ACTIONS[idx]
+    # Identify the predicted sign using this model's labels.
+    predicted_sign = selected_actions[idx]
+
+    # Preserve existing special-sign handling.
     if predicted_sign == "walang_anuman":
-        return jsonify({"text": "", "confidence": confidence})
+        return jsonify(
+            {
+                "text": "",
+                "confidence": confidence,
+                "model_id": selected_model,
+            }
+        )
+
     if predicted_sign in PROHIBITED_SIGNS:
         return jsonify(
             {
@@ -354,18 +935,33 @@ def predict_batch():
                 "confidence": confidence,
                 "prohibited": True,
                 "message": "This sign is not allowed",
+                "model_id": selected_model,
             }
         )
 
     print(
-        f"[timing] mediapipe_total={(t1-t0)*1000:.0f}ms "
+        f"[timing] model={selected_model} "
+        f"mediapipe_total={(t1-t0)*1000:.0f}ms "
         f"({(t1-t0)*1000/SEQUENCE_LENGTH:.0f}ms/frame) "
-        f"tflite={(t2-t1)*1000:.0f}ms"
+        f"inference={(t2-t1)*1000:.0f}ms"
     )
 
-    if confidence > THRESHOLD:
-        return jsonify({"text": ACTIONS[idx], "confidence": confidence})
-    return jsonify({"text": "", "confidence": confidence})
+    if confidence > selected_threshold:
+        return jsonify(
+            {
+                "text": predicted_sign,
+                "confidence": confidence,
+                "model_id": selected_model,
+            }
+        )
+
+    return jsonify(
+        {
+            "text": "",
+            "confidence": confidence,
+            "model_id": selected_model,
+        }
+    )
 
 
 @app.route("/corrections", methods=["POST"])
@@ -850,6 +1446,136 @@ def admin_logout():
         return jsonify({"error": "Unauthorized request."}), 401
     session.clear()
     return jsonify({"status": "success"}), 200
+
+
+@app.route("/admin/model-selection", methods=["GET", "POST"])
+@app.route("/admin/model-selection", methods=["GET", "POST"])
+def admin_model_selection():
+    """Read or change the active live-recognition model."""
+
+    global ACTIVE_MODEL
+
+    # Require administrator authentication.
+    if not _admin_authenticated():
+        return jsonify({"error": "Administrator login required."}), 401
+
+    # --------------------------------------------------------
+    # GET: Return all registered models and their availability.
+    # --------------------------------------------------------
+
+    if request.method == "GET":
+        with _active_model_lock:
+            selected = ACTIVE_MODEL
+
+        available_models = []
+
+        for model_id, info in MODEL_REGISTRY.items():
+            available = True
+
+            if model_id != "production":
+                model_path = _model_file_path(info["model_path"])
+
+                available = os.path.isfile(model_path)
+
+                if info["kind"] == "tflite_manifest":
+                    manifest_path = _model_file_path(info["manifest_path"])
+                    available = available and os.path.isfile(manifest_path)
+
+                elif info["kind"] in (
+                    "tflite",
+                    "tflite_labels",
+                    "keras_config",
+                ):
+                    labels_path = _model_file_path(info["labels_path"])
+                    available = available and os.path.isfile(labels_path)
+
+            available_models.append(
+                {
+                    "id": model_id,
+                    "name": info["name"],
+                    "status": info.get("status", "unknown"),
+                    "description": info.get("description", ""),
+                    "warning": info.get("warning", ""),
+                    "available": available,
+                }
+            )
+
+        return (
+            jsonify(
+                {
+                    "active_model": selected,
+                    "models": available_models,
+                }
+            ),
+            200,
+        )
+
+    # --------------------------------------------------------
+    # POST: Change the active model.
+    # --------------------------------------------------------
+
+    if not _admin_csrf_valid():
+        return jsonify({"error": "Invalid or missing security token."}), 403
+
+    payload = request.get_json(silent=True) or {}
+    requested = payload.get("model")
+
+    if not isinstance(requested, str) or requested not in MODEL_REGISTRY:
+        return jsonify({"error": "Invalid model selection."}), 400
+
+    # Validate and load the requested model before switching.
+    try:
+        _load_model_runtime(requested)
+
+    except Exception:
+        logger.exception(
+            "Model could not be loaded: %s",
+            requested,
+        )
+
+        return (
+            jsonify(
+                {
+                    "error": (
+                        "The selected model could not be loaded. "
+                        "The currently active model remains unchanged."
+                    )
+                }
+            ),
+            500,
+        )
+
+    # Save the preference before changing the active model.
+    try:
+        _save_active_model_preference(requested)
+
+    except (OSError, ValueError):
+        logger.exception("Could not save active model preference.")
+
+        return jsonify({"error": "Could not save model selection."}), 500
+
+    # Apply the new model.
+    with _active_model_lock:
+        ACTIVE_MODEL = requested
+
+    logger.info(
+        "Administrator selected live model: %s",
+        requested,
+    )
+
+    selected_info = MODEL_REGISTRY[requested]
+
+    return (
+        jsonify(
+            {
+                "status": "success",
+                "active_model": requested,
+                "message": (f"{selected_info['name']} is now active."),
+                "warning": selected_info.get("warning", ""),
+            }
+        ),
+        200,
+    )
 
 
 @app.route("/admin/submissions", methods=["GET", "POST"])
