@@ -6,7 +6,6 @@ Local development continues to use the repository's data/ folders.
 import json
 import os
 import re
-from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 KINDS = {"correction": "corrections", "teaching": "teaching"}
