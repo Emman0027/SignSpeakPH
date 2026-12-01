@@ -110,6 +110,13 @@ from src.config.settings import (
     THRESHOLD,
 )
 from src.constants import SIGN_INFO
+from src.submission_storage import (
+    get_submission,
+    list_submissions,
+    move_submission,
+    save_submission,
+    using_r2,
+)
 from src.utils.mediapipe_utils import create_models  # noqa: E402
 from src.utils.mediapipe_utils import extract_keypoints, mediapipe_detection
 
@@ -1209,11 +1216,7 @@ def submit_correction():
 
             correction["sequence"] = sequence
 
-        pending_dir = os.path.join(BASE_DIR, "data", "corrections", "pending")
-        os.makedirs(pending_dir, exist_ok=True)
-        correction_path = os.path.join(pending_dir, f"{correction['id']}.json")
-        with open(correction_path, "w", encoding="utf-8") as file:
-            json.dump(correction, file, indent=2)
+        save_submission("correction", "pending", correction["id"], correction)
 
         return (
             jsonify(
@@ -1286,18 +1289,7 @@ def submit_teaching_contribution():
             )
 
         for folder_name in ("pending", "approved"):
-            folder_path = os.path.join(BASE_DIR, "data", "teaching", folder_name)
-            if not os.path.isdir(folder_path):
-                continue
-            for filename in os.listdir(folder_path):
-                if not filename.endswith(".json"):
-                    continue
-                existing_path = os.path.join(folder_path, filename)
-                try:
-                    with open(existing_path, "r", encoding="utf-8") as existing_file:
-                        existing = json.load(existing_file)
-                except (OSError, json.JSONDecodeError):
-                    continue
+            for existing in list_submissions("teaching", folder_name):
                 if existing.get("label") == label:
                     return (
                         jsonify(
@@ -1368,11 +1360,7 @@ def submit_teaching_contribution():
             "datetime": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime()),
         }
 
-        pending_dir = os.path.join(BASE_DIR, "data", "teaching", "pending")
-        os.makedirs(pending_dir, exist_ok=True)
-        contribution_path = os.path.join(pending_dir, f"{contribution['id']}.json")
-        with open(contribution_path, "w", encoding="utf-8") as file:
-            json.dump(contribution, file, indent=2)
+        save_submission("teaching", "pending", contribution["id"], contribution)
 
         return (
             jsonify(
@@ -1769,49 +1757,33 @@ def admin_submissions():
         return jsonify({"error": "Administrator login required."}), 401
     if request.method == "GET":
         items = []
-        roots = {
-            "correction": os.path.join(BASE_DIR, "data", "corrections", "pending"),
-            "teaching": os.path.join(BASE_DIR, "data", "teaching", "pending"),
-        }
-        for kind, folder in roots.items():
-            if not os.path.isdir(folder):
-                continue
-            for filename in sorted(os.listdir(folder)):
-                if not filename.endswith(".json"):
-                    continue
-                path = os.path.join(folder, filename)
-                try:
-                    with open(path, "r", encoding="utf-8") as handle:
-                        item = json.load(handle)
-                    summary = {
-                        "id": str(item.get("id", filename[:-5])),
-                        "type": kind,
-                        "datetime": item.get("datetime", ""),
-                        "notes": item.get("notes", ""),
-                    }
-                    if kind == "correction":
-                        summary.update(
-                            {
-                                "predicted_label": item.get("predicted_label", ""),
-                                "corrected_label": item.get("corrected_label", ""),
-                                "sequence_included": item.get("sequence_included")
-                                is True,
-                            }
-                        )
-                    else:
-                        summary.update(
-                            {
-                                "display_name": item.get("display_name", ""),
-                                "label": item.get("label", ""),
-                                "meaning": item.get("meaning", ""),
-                                "sample_count": item.get("sample_count", 0),
-                            }
-                        )
-                    items.append(summary)
-                except (OSError, json.JSONDecodeError):
-                    logger.warning(
-                        "Could not read pending %s submission: %s", kind, filename
+        for kind in ("correction", "teaching"):
+            for item in list_submissions(kind, "pending"):
+                identifier = str(item.get("id", ""))
+                summary = {
+                    "id": identifier,
+                    "type": kind,
+                    "datetime": item.get("datetime", ""),
+                    "notes": item.get("notes", ""),
+                }
+                if kind == "correction":
+                    summary.update(
+                        {
+                            "predicted_label": item.get("predicted_label", ""),
+                            "corrected_label": item.get("corrected_label", ""),
+                            "sequence_included": item.get("sequence_included") is True,
+                        }
                     )
+                else:
+                    summary.update(
+                        {
+                            "display_name": item.get("display_name", ""),
+                            "label": item.get("label", ""),
+                            "meaning": item.get("meaning", ""),
+                            "sample_count": item.get("sample_count", 0),
+                        }
+                    )
+                items.append(summary)
         items.sort(key=lambda value: value.get("datetime", ""), reverse=True)
         return jsonify({"submissions": items}), 200
 
@@ -1828,70 +1800,57 @@ def admin_submissions():
     if kind not in ("correction", "teaching") or action not in ("approve", "reject"):
         return jsonify({"error": "Invalid review action."}), 400
 
-    pending_dir = os.path.join(
-        BASE_DIR,
-        "data",
-        "corrections" if kind == "correction" else "teaching",
-        "pending",
-    )
-    source = os.path.join(pending_dir, identifier + ".json")
-    if not os.path.isfile(source):
-        return (
-            jsonify(
-                {"error": "This pending submission no longer exists. Refresh the list."}
-            ),
-            404,
-        )
-
-    if kind == "correction":
-        script = os.path.join(BASE_DIR, "scripts", "manage_corrections.py")
-        command = [sys.executable, script, action, identifier]
-        result = subprocess.run(
-            command, cwd=BASE_DIR, capture_output=True, text=True, timeout=1800
-        )
-        if result.returncode != 0:
-            logger.error("Correction review failed: %s", result.stderr or result.stdout)
+    try:
+        submission = get_submission(kind, "pending", identifier)
+        if submission is None:
             return (
                 jsonify(
-                    {"error": "Correction review failed. Check the application log."}
+                    {"error": "This pending submission no longer exists. Refresh the list."}
                 ),
-                500,
+                404,
             )
-        return (
-            jsonify({"status": "success", "message": (result.stdout or "").strip()}),
-            200,
-        )
 
-    destination_folder = os.path.join(
-        BASE_DIR, "data", "teaching", "approved" if action == "approve" else "rejected"
-    )
-    os.makedirs(destination_folder, exist_ok=True)
-    try:
-        with open(source, "r", encoding="utf-8") as handle:
-            contribution = json.load(handle)
-        contribution["status"] = "approved" if action == "approve" else "rejected"
-        contribution["reviewed_at"] = time.strftime(
+        new_status = "approved" if action == "approve" else "rejected"
+        submission["status"] = new_status
+        submission["reviewed_at"] = time.strftime(
             "%Y-%m-%d %H:%M:%S", time.localtime()
         )
-        destination = os.path.join(destination_folder, identifier + ".json")
-        with open(destination, "w", encoding="utf-8") as handle:
-            json.dump(contribution, handle, indent=2)
-        os.remove(source)
-    except (OSError, json.JSONDecodeError):
-        logger.exception("Teaching contribution review failed")
-        return jsonify({"error": "Could not update this teaching submission."}), 500
-    return (
-        jsonify(
-            {
-                "status": "success",
-                "message": (
-                    f"New sign {action}{'d' if action.endswith('e') else 'ed'}. "
-                    "It remains outside the live model until separately trained and evaluated."
-                ),
-            }
-        ),
-        200,
-    )
+        move_submission(kind, identifier, "pending", new_status, submission)
+
+        if kind == "correction":
+            if using_r2():
+                message = (
+                    f"Correction {action}d and saved to persistent storage. "
+                    "It is retained for later offline mini-training; the live model was not changed."
+                )
+            else:
+                script = os.path.join(BASE_DIR, "scripts", "manage_corrections.py")
+                command = [sys.executable, script, action, identifier]
+                result = subprocess.run(
+                    command, cwd=BASE_DIR, capture_output=True, text=True, timeout=1800
+                )
+                if result.returncode != 0:
+                    logger.error(
+                        "Correction review failed: %s", result.stderr or result.stdout
+                    )
+                    return (
+                        jsonify(
+                            {"error": "Correction review failed. Check the application log."}
+                        ),
+                        500,
+                    )
+                message = (result.stdout or "").strip()
+        else:
+            message = (
+                f"New sign {action}{'d' if action.endswith('e') else 'ed'} and saved "
+                "to persistent submission storage. It remains outside the live model "
+                "until separately trained and evaluated."
+            )
+        return jsonify({"status": "success", "message": message}), 200
+    except Exception:
+        logger.exception("Submission review failed")
+        return jsonify({"error": "Could not update this submission."}), 500
+
 
 
 # --- Read-only staged candidate comparison ---
