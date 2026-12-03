@@ -699,7 +699,9 @@
 
     function speak(text) {
       if (!document.getElementById('voiceToggle').checked) return;
-      const utterance = new SpeechSynthesisUtterance(text);
+      // Keep model labels unchanged, but speak multi-word labels naturally.
+      const spokenText = text.replace(/_/g, ' ');
+      const utterance = new SpeechSynthesisUtterance(spokenText);
       utterance.lang = "fil-PH";
       speechSynthesis.speak(utterance);
     }
