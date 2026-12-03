@@ -53,7 +53,12 @@ SIGN_INFO = [
         "display": "Saan",
         "description": "Where",
     },
-    {"label": "ulitin", "display": "Ulitin", "description": "Repeat / Again"},
+    {
+        "label": "ulitin",
+        "gif": "/static/gifs/ulitin.gif",
+        "display": "Ulitin",
+        "description": "Repeat / Again",
+    },
     {
         "label": "pakiusap",
         "gif": "/static/gifs/pakiusap.gif",
