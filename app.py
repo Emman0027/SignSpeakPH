@@ -1104,16 +1104,6 @@ def predict_batch():
     # Identify the predicted sign using this model's labels.
     predicted_sign = selected_actions[idx]
 
-    # Preserve existing special-sign handling.
-    if predicted_sign == "walang_anuman":
-        return jsonify(
-            {
-                "text": "",
-                "confidence": confidence,
-                "model_id": selected_model,
-            }
-        )
-
     if predicted_sign in PROHIBITED_SIGNS:
         return jsonify(
             {
